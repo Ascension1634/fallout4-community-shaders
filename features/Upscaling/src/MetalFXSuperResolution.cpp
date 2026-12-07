@@ -198,13 +198,13 @@ namespace cs::features
 		// The renderer states how its color is exposed: automatic means MetalFX measures each frame;
 		// explicit means a known exposure, which DXMT can only take as a texture, so it is folded
 		// into pre-exposure (MetalFX divides the input by it) and auto exposure stays off.
-		const auto& color = a_request.color;
+		const auto& contract = a_request.color;
 		const bool autoExposure = _tuning.autoExposure.value_or(
-			color.exposure != render::temporal::ExposureMode::kExplicit);
-		float preExposure = color.preExposure > 0.0f ? color.preExposure : 1.0f;
-		if (!autoExposure && color.exposure == render::temporal::ExposureMode::kExplicit &&
-			color.exposureValue > 0.0f) {
-			preExposure /= color.exposureValue;
+			contract.exposure != render::temporal::ExposureMode::kExplicit);
+		float preExposure = contract.preExposure > 0.0f ? contract.preExposure : 1.0f;
+		if (!autoExposure && contract.exposure == render::temporal::ExposureMode::kExplicit &&
+			contract.exposureValue > 0.0f) {
+			preExposure /= contract.exposureValue;
 		}
 		const MTL_TEMPORAL_UPSCALE_D3D11_DESC desc{
 			.InputContentWidth = a_request.renderWidth,

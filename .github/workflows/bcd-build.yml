@@ -61,7 +61,28 @@ jobs:
         run: xmake f -m releasedbg -y "--release_identity=$env:RELEASE_IDENTITY"
 
       - name: Build
-        run: xmake -y FO4CommunityShaders
+        shell: pwsh
+        run: |
+          xmake -y FO4CommunityShaders 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/build.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Job logs need a GitHub login to read; put a failed build's compiler output on a branch.
+      - name: Publish the build log on failure
+        if: failure()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = git rev-parse HEAD
+          $out = Join-Path $env:RUNNER_TEMP 'bcd-build-log'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          if (Test-Path "$env:RUNNER_TEMP/build.log") { Copy-Item "$env:RUNNER_TEMP/build.log" $out }
+          "source $sha`nfailed $(Get-Date -Format o)" | Out-File -Encoding ascii (Join-Path $out 'BUILD.txt')
+          Set-Location $out
+          git init -q -b bcd-build-log
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' add -A
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -q -m "Build log for $sha"
+          git push -f -q "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" bcd-build-log
 
       - name: Run unit tests
         run: xmake test -g unit --output-on-failure
