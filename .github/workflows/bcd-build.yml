@@ -1,0 +1,87 @@
+name: BCD build
+
+# Builds the bcd-metalfx branch (Community Shaders with the DXMT MetalFX provider for BCD on Apple
+# hardware) and puts the plugin DLL on the bcd-builds branch, one commit replaced on every run, so it
+# can be fetched with git. Publishes no release and leaves main and its CI alone.
+
+on:
+  push:
+    branches:
+      - bcd-metalfx
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bcd-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Windows build
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          lfs: true
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Fetch FO4 submodules and LFS assets
+        shell: pwsh
+        run: ./scripts/fetch-submodules.ps1
+
+      - name: Set up xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+
+      - name: Compute release metadata
+        id: release-info
+        shell: pwsh
+        run: |
+          xmake release-info "--output=$env:GITHUB_OUTPUT" --no-publish
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Restore SDK archive cache
+        uses: actions/cache@v6
+        with:
+          path: .sdk-cache
+          key: ${{ runner.os }}-sdk-${{ hashFiles('scripts/sdk-manifest.psd1') }}
+
+      - name: Fetch SDK runtimes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-sdks.ps1 -CacheDirectory .sdk-cache
+
+      - name: Configure
+        env:
+          RELEASE_IDENTITY: ${{ steps.release-info.outputs.identity }}
+        run: xmake f -m releasedbg -y "--release_identity=$env:RELEASE_IDENTITY"
+
+      - name: Build
+        run: xmake -y FO4CommunityShaders
+
+      - name: Run unit tests
+        run: xmake test -g unit --output-on-failure
+
+      - name: Publish the DLL to the bcd-builds branch
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dll = Get-ChildItem build -Recurse -File -Filter 'FO4CommunityShaders.dll' |
+            Where-Object { $_.FullName -notmatch '\\packages\\' } | Select-Object -First 1
+          if (-not $dll) { throw 'FO4CommunityShaders.dll was not built' }
+          $sha = git rev-parse HEAD
+          $out = Join-Path $env:RUNNER_TEMP 'bcd-builds'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item $dll.FullName $out
+          Set-Location $out
+          "source $sha`nbuilt $(Get-Date -Format o)`n$((Get-FileHash FO4CommunityShaders.dll -Algorithm SHA256).Hash)" |
+            Out-File -Encoding ascii BUILD.txt
+          git init -q -b bcd-builds
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' add -A
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -q -m "FO4CommunityShaders.dll from $sha"
+          git push -f -q "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" bcd-builds

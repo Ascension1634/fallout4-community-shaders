@@ -39,6 +39,8 @@ using namespace std::literals;
 #include "Utils/DetourHooks.h"
 #include "Utils/VTableHookFallback.h"
 
+#include <cstring>
+#include <new>
 #include <typeinfo>
 
 #include "SimpleMath.h"
@@ -119,12 +121,56 @@ namespace stl
 		std::ignore = cs::hooks::Attach(&target, reinterpret_cast<PVOID>(&T::thunk), typeid(T).name());
 	}
 
+	// True when a_address is ARM64EC (native ARM64) code: a D3D11 runtime built for ARM64EC under an x64
+	// emulator, such as DXMT under BCD/Wine on Apple hardware or an ARM64EC driver under Windows on Arm.
+	// An x64 inline detour written there is executed as ARM64 instructions and faults. False on x64
+	// Windows, where ntdll has no RtlIsEcCode.
+	inline bool IsArm64EcCode(const void* a_address) noexcept
+	{
+		using RtlIsEcCode_t = BOOLEAN(NTAPI*)(ULONG64);
+		static const auto isEcCode = [] {
+			const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+			return ntdll ? reinterpret_cast<RtlIsEcCode_t>(GetProcAddress(ntdll, "RtlIsEcCode")) : nullptr;
+		}();
+		return isEcCode && a_address && isEcCode(reinterpret_cast<ULONG64>(a_address)) != FALSE;
+	}
+
+	// Hooks one virtual slot of a single object without writing to code or to the shared vtable: the
+	// object gets a private copy of its vtable (with the two Itanium ABI words before the first slot,
+	// which an ARM64EC runtime built with clang reads for RTTI and offset-to-top) and the slot is
+	// replaced there. The copy is never freed: the object may outlive any owner of it. Returns the
+	// original function.
+	inline void* SwapObjectVTableSlot(void* a_object, std::size_t a_index, void* a_thunk) noexcept
+	{
+		constexpr std::size_t kHeaderWords = 2;
+		constexpr std::size_t kSlots = 160;  // ID3D11Device5 has 70 COM slots; the rest covers destructors.
+		auto** objectVtable = reinterpret_cast<void***>(a_object);
+		void** original = *objectVtable;
+		auto* copy = new (std::nothrow) void*[kHeaderWords + kSlots];
+		if (!copy || a_index >= kSlots)
+			return nullptr;
+		std::memcpy(copy, original - kHeaderWords, sizeof(void*) * (kHeaderWords + kSlots));
+		void* const previous = copy[kHeaderWords + a_index];
+		copy[kHeaderWords + a_index] = a_thunk;
+		*objectVtable = copy + kHeaderWords;
+		return previous;
+	}
+
 	template <std::size_t idx, class T>
 	void detour_vfunc(void* target)
 	{
 		auto vtable = *reinterpret_cast<uintptr_t**>(target);
 		auto* func = reinterpret_cast<PVOID*>(&T::func);
 		*func = reinterpret_cast<PVOID>(vtable[idx]);
+		if (IsArm64EcCode(*func)) {
+			if (auto* previous = SwapObjectVTableSlot(target, idx, reinterpret_cast<PVOID>(&T::thunk))) {
+				*func = previous;
+				cs::log::Get("cs.hooks")->info(
+					"{}: target is ARM64EC code; hooked through a private vtable copy instead of an inline detour",
+					typeid(T).name());
+				return;
+			}
+		}
 		const LONG result = cs::hooks::Attach(func, reinterpret_cast<PVOID>(&T::thunk), typeid(T).name());
 		if (result != NO_ERROR)
 			*func = reinterpret_cast<PVOID>(Util::VTableHookFallback(target, idx, reinterpret_cast<PVOID>(&T::thunk), result));
