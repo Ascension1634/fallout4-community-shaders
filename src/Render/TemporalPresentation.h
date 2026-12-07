@@ -40,6 +40,8 @@ namespace cs::render::temporal::presentation
 			return "DLSS";
 		case SuperResolutionMethod::kFSR4:
 			return "FSR 4";
+		case SuperResolutionMethod::kMetalFX:
+			return "MetalFX";
 		case SuperResolutionMethod::kCount:
 			break;
 		}

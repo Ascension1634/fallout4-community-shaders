@@ -149,7 +149,8 @@ namespace cs::render::temporal
 				const bool externalRequested =
 					_effective.superResolution == SuperResolutionMethod::kFSR3 ||
 					_effective.superResolution == SuperResolutionMethod::kDLSS ||
-					_effective.superResolution == SuperResolutionMethod::kFSR4;
+					_effective.superResolution == SuperResolutionMethod::kFSR4 ||
+					_effective.superResolution == SuperResolutionMethod::kMetalFX;
 				if (externalRequested &&
 					nativeTaaIndex < _session->admittedSr.size() &&
 					_session->admittedSr[nativeTaaIndex]) {

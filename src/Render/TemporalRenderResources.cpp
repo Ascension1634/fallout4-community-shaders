@@ -333,6 +333,7 @@ namespace cs::render
 				break;
 			case temporal::UpscaleMethod::kFSR3:
 			case temporal::UpscaleMethod::kFSR4:
+			case temporal::UpscaleMethod::kMetalFX:  // MetalFX takes the engine's motion vectors undilated
 				defines.push_back({ "FSR", "" });
 				break;
 			default:

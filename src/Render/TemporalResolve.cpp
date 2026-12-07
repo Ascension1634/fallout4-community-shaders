@@ -220,6 +220,11 @@ namespace cs::render
 				providerResult =
 					render::TemporalPipeline::Get().EvaluateSuperResolution(
 						upscaleMethod, request);
+			} else if (upscaleMethod == temporal::UpscaleMethod::kMetalFX) {
+				cs::render::annotation::ScopedEvent providerScope("Upscaling::MetalFX");
+				providerResult =
+					render::TemporalPipeline::Get().EvaluateSuperResolution(
+						upscaleMethod, request);
 			}
 			upscaled = providerResult.CanPublishOutput();
 			providerSkipped =
@@ -439,7 +444,8 @@ namespace cs::render
 		const auto method = GetUpscaleMethod();
 		bool published = false;
 		if (method == temporal::UpscaleMethod::kFSR3 ||
-			method == temporal::UpscaleMethod::kFSR4) {
+			method == temporal::UpscaleMethod::kFSR4 ||
+			method == temporal::UpscaleMethod::kMetalFX) {
 			published = PublishUpscalingOutput(
 				context, sceneColor.get(),
 				sharpenerTexture ? sharpenerTexture->resource.get() : nullptr,

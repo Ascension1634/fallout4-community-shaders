@@ -15,6 +15,8 @@ namespace cs::render::temporal
 		kFSR3,
 		kDLSS,
 		kFSR4,
+		// Apple MetalFX temporal scaler through DXMT's D3D11 extension (BCD/Wine on Apple hardware).
+		kMetalFX,
 		kCount
 	};
 	using UpscaleMethod = SuperResolutionMethod;
@@ -31,7 +33,7 @@ namespace cs::render::temporal
 	inline constexpr std::uint32_t kMaxLatencyReductionValue = 2;
 
 	inline constexpr std::uint32_t kMaxUpscaleMethodValue =
-		static_cast<std::uint32_t>(UpscaleMethod::kFSR4);
+		static_cast<std::uint32_t>(UpscaleMethod::kMetalFX);
 
 	constexpr bool IsExternalUpscaler(UpscaleMethod a_method) noexcept
 	{
@@ -39,6 +41,7 @@ namespace cs::render::temporal
 		case UpscaleMethod::kFSR3:
 		case UpscaleMethod::kDLSS:
 		case UpscaleMethod::kFSR4:
+		case UpscaleMethod::kMetalFX:
 			return true;
 		default:
 			return false;
@@ -65,7 +68,7 @@ namespace cs::render::temporal
 
 	inline constexpr settings::Schema kSchema{
 		std::tuple{
-			settings::Field{ "upscale_method", "Method: 0 Off, 1 TAA, 2 FSR 3, 3 DLSS, 4 FSR 4; admitted providers switch at a frame boundary.", &UpscalingSettings::upscaleMethod, settings::Range{ 0u, kMaxUpscaleMethodValue } }.Help("The upscaler to use. Methods that are unavailable are disabled and give the reason."),
+			settings::Field{ "upscale_method", "Method: 0 Off, 1 TAA, 2 FSR 3, 3 DLSS, 4 FSR 4, 5 MetalFX (DXMT); admitted providers switch at a frame boundary.", &UpscalingSettings::upscaleMethod, settings::Range{ 0u, kMaxUpscaleMethodValue } }.Help("The upscaler to use. Methods that are unavailable are disabled and give the reason."),
 			settings::Field{ "quality_mode", "Quality: 0 Native AA, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance.", &UpscalingSettings::qualityMode, settings::Range{ 0u, 4u } }.Help("Render resolution relative to the output; lower quality renders fewer pixels."),
 			settings::Field{ "streamline_log_level", "Streamline logging: 0 Off, 1 Default, 2 Verbose.", &UpscalingSettings::streamlineLogLevel, settings::Range{ 0u, 2u }, settings::ApplyTiming::kNextLaunch }.Help("Streamline log verbosity."),
 			settings::Field{ "preset_dlss", "DLSS preset: 0 NVIDIA default, 1 J, 2 K, 3 L, 4 M.", &UpscalingSettings::presetDLSS, settings::Range{ 0u, 4u } }.Help("DLSS model preset; NVIDIA default uses NVIDIA's own choice per quality mode."),

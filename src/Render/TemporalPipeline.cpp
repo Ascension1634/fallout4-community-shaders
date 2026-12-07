@@ -28,6 +28,7 @@
 #include "RenderDoc.h"
 #include "Streamline.h"
 #include "StreamlineInterop.h"
+#include "MetalFXSuperResolution.h"
 #include "SuperResolutionProviders.h"
 #include "Upscaling.h"
 
@@ -77,7 +78,8 @@ namespace cs::render::temporal
 			const bool externalRequested =
 				a_request.superResolution == SuperResolutionMethod::kFSR3 ||
 				a_request.superResolution == SuperResolutionMethod::kDLSS ||
-				a_request.superResolution == SuperResolutionMethod::kFSR4;
+				a_request.superResolution == SuperResolutionMethod::kFSR4 ||
+				a_request.superResolution == SuperResolutionMethod::kMetalFX;
 			if (externalRequested)
 				admission.detail += " Native TAA remains active for this startup.";
 			return admission;
@@ -298,6 +300,8 @@ namespace cs::render
 			streamline,
 			features::StreamlineSuperResolution::Method::kFSR4
 		};
+		// D3D11-only: DXMT's MetalFX extension, recorded on the immediate context (no bridge).
+		features::MetalFXSuperResolution metalfxProvider;
 		features::StreamlinePresentation streamlineFsrPresentation{
 			streamline,
 			features::StreamlinePresentation::Method::kFSRG
@@ -327,6 +331,8 @@ namespace cs::render
 				return &dlssProvider;
 			case temporal::SuperResolutionMethod::kFSR4:
 				return &fsr4Provider;
+			case temporal::SuperResolutionMethod::kMetalFX:
+				return &metalfxProvider;
 			default:
 				return nullptr;
 			}
@@ -954,8 +960,11 @@ namespace cs::render
 			std::scoped_lock lock(_impl->mutex);
 			request = *_impl->topology.StartupRequest();
 		}
+		// MetalFX runs on the D3D11 device; Streamline's interposer is only for its own providers.
 		const bool streamlineRequested =
-			request.upscalingEligible || request.frameGenerationEligible;
+			(request.upscalingEligible &&
+				request.superResolution != temporal::SuperResolutionMethod::kMetalFX) ||
+			request.frameGenerationEligible;
 		if (streamlineRequested) {
 			// sl.dlss_g needs sl.reflex, which only a frame-generation session loads.
 			const bool loadDlssFrameGeneration = request.StartsFrameGeneration();
@@ -1042,7 +1051,11 @@ namespace cs::render
 		HRESULT proxyResult = E_FAIL;
 		try {
 			// A failed bridge leaves D3D11 presentation intact.
-			const bool needsBridge = request.upscalingEligible || request.frameGenerationEligible;
+			// MetalFX records on the D3D11 context and needs no D3D12 transport.
+			const bool needsBridge =
+				(request.upscalingEligible &&
+					request.superResolution != temporal::SuperResolutionMethod::kMetalFX) ||
+				request.frameGenerationEligible;
 			const HRESULT bridgeResult = !needsBridge ? S_OK : _impl->bridge.Initialize(a_context.adapter, device, immediateContext, _impl->interop, [this] {
 				if (_impl->host.GetPresentationProvider()) {
 					_impl->latencyRouter.QuarantinePresentation();
@@ -1263,6 +1276,9 @@ namespace cs::render
 					init.device = _impl->bridge.GetD3D12Device();
 					return _impl->SuperResolutionProvider(a_method)
 				        ->Initialize(init);
+				}
+				if (a_method == temporal::SuperResolutionMethod::kMetalFX) {
+					return _impl->metalfxProvider.Initialize(init);
 				}
 				return {
 					.code = temporal::ProviderResultCode::kUnavailable,
@@ -1993,6 +2009,9 @@ namespace cs::render
 			return { .code = temporal::ProviderResultCode::kUnavailable,
 				.message = "No external super-resolution provider is active." };
 		}
+		if (a_method == temporal::SuperResolutionMethod::kMetalFX) {
+			return provider->Record(a_request);
+		}
 		return _impl->bridge.EvaluateD3D12SuperResolution(
 			*provider, a_request);
 	}
@@ -2000,6 +2019,9 @@ namespace cs::render
 	bool TemporalPipeline::WaitForSuperResolutionOutput(
 		std::uint64_t a_fence) noexcept
 	{
+		if (a_fence == features::kInOrderD3D11OutputFence) {
+			return true;  // recorded on the D3D11 context itself (MetalFX)
+		}
 		if (FAILED(_impl->bridge.D3D11WaitsForQueue(a_fence))) {
 			_impl->bridge.Quarantine(
 				"The D3D11 context could not wait on the super-resolution output.");
