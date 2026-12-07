@@ -6,6 +6,7 @@
 #include <winrt/base.h>
 
 #include <cstdint>
+#include <optional>
 
 // Apple MetalFX temporal super resolution through DXMT's Direct3D 11 extension.
 //
@@ -44,6 +45,34 @@ IMTLD3D11ContextExt : public IUnknown
 	virtual void STDMETHODCALLTYPE EndUAVOverlap() = 0;
 };
 
+enum MTL_FEATURE
+{
+	MTL_FEATURE_METALFX_TEMPORAL_SCALER = 0,
+	// DXMT with IMTLD3D11ContextExt2: the temporal scaler takes a reactive mask (BCD extension).
+	MTL_FEATURE_METALFX_TEMPORAL_REACTIVE_MASK = 1,
+};
+
+MIDL_INTERFACE("19a8e35a-38be-418f-94e3-9f7323936870")
+IMTLD3D11ContextExt1 : public IMTLD3D11ContextExt
+{
+	virtual HRESULT STDMETHODCALLTYPE CheckFeatureSupport(
+		MTL_FEATURE Feature, void* pFeatureSupportData, UINT FeatureSupportDataSize) = 0;
+};
+
+// The temporal parameters plus MetalFX's reactive mask: R8 values in [0, 1], 1 meaning "ignore the
+// history for this pixel" (alpha-blended effects whose motion vectors are wrong).
+struct MTL_TEMPORAL_UPSCALE_D3D11_DESC1
+{
+	MTL_TEMPORAL_UPSCALE_D3D11_DESC Base;
+	ID3D11Resource* ReactiveMask;  // may be null
+};
+
+MIDL_INTERFACE("d0dc36ac-9336-40ba-8b82-68d4d9d53744")
+IMTLD3D11ContextExt2 : public IMTLD3D11ContextExt1
+{
+	virtual void STDMETHODCALLTYPE TemporalUpscale1(const MTL_TEMPORAL_UPSCALE_D3D11_DESC1* pDesc) = 0;
+};
+
 namespace cs::features
 {
 	// outputFence value meaning "recorded in order on the D3D11 immediate context": nothing to wait for.
@@ -65,6 +94,10 @@ namespace cs::features
 		// True when the D3D11 device's immediate context offers DXMT's MetalFX extension.
 		[[nodiscard]] static bool IsAvailable(ID3D11Device* a_device) noexcept;
 
+		// True while an initialized MetalFX session can take a reactive mask; the renderer only
+		// builds the mask (a scene copy and a compute pass) when it will be used.
+		[[nodiscard]] static bool AcceptsReactiveMask() noexcept;
+
 	private:
 		struct Tuning
 		{
@@ -72,11 +105,12 @@ namespace cs::features
 			float motionScaleY = 1.0f;  // multiplies the render height
 			float jitterSign = -1.0f;   // Streamline/NGX convention: the negated projection jitter
 			bool depthReversed = false;
-			bool autoExposure = true;
+			std::optional<bool> autoExposure;  // unset: follow the request's color exposure contract
 		};
 		[[nodiscard]] static Tuning ReadTuning();
 
 		winrt::com_ptr<IMTLD3D11ContextExt> _extension;
+		winrt::com_ptr<IMTLD3D11ContextExt2> _extension2;  // reactive mask; null on DXMT without it
 		Tuning _tuning;
 		std::uint64_t _recorded = 0;
 		bool _loggedFirst = false;

@@ -97,7 +97,7 @@ namespace cs::render
 		if (!reactiveMaskTexture) {
 			reactiveMaskTexture = createTexture(
 				maskDesc, "Upscaling/ReactiveMask");
-			// Only FSR 3 writes it; DLSS and FSR 4 read zero.
+			// FSR 3 and MetalFX (when DXMT takes a mask) write it; DLSS and FSR 4 read zero.
 			auto* context = cs::engine::GetImmediateContext();
 			if (reactiveMaskTexture && reactiveMaskTexture->uav && context) {
 				const float zero[4]{};

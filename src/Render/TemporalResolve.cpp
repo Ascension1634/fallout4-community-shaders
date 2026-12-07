@@ -2,6 +2,8 @@
 #include "Render/SharedData.h"
 #include "Render/TemporalRendererInternals.h"
 
+#include "MetalFXSuperResolution.h"
+
 #include <cmath>
 #include <cstdint>
 
@@ -277,10 +279,18 @@ namespace cs::render
 		}
 	}
 
+	// FSR 3 always reads the reactive mask; MetalFX only when DXMT takes one (IMTLD3D11ContextExt2).
+	static bool UsesReactiveMask(temporal::UpscaleMethod a_method) noexcept
+	{
+		return a_method == temporal::UpscaleMethod::kFSR3 ||
+		       (a_method == temporal::UpscaleMethod::kMetalFX &&
+				   features::MetalFXSuperResolution::AcceptsReactiveMask());
+	}
+
 	void TemporalRenderer::CapturePreAlphaScene()
 	{
 		_preAlphaSceneFrame.reset();
-		if (!IsDrivingVendorUpscaler() || GetUpscaleMethod() != temporal::UpscaleMethod::kFSR3) {
+		if (!IsDrivingVendorUpscaler() || !UsesReactiveMask(GetUpscaleMethod())) {
 			return;
 		}
 		auto* context = cs::engine::GetImmediateContext();
@@ -297,7 +307,7 @@ namespace cs::render
 
 	void TemporalRenderer::GenerateReactiveMask()
 	{
-		if (!IsDrivingVendorUpscaler() || GetUpscaleMethod() != temporal::UpscaleMethod::kFSR3 ||
+		if (!IsDrivingVendorUpscaler() || !UsesReactiveMask(GetUpscaleMethod()) ||
 			!reactiveMaskTexture || !reactiveMaskTexture->uav) {
 			return;
 		}

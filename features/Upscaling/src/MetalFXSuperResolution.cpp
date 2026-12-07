@@ -1,6 +1,7 @@
 #include "MetalFXSuperResolution.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <optional>
@@ -12,6 +13,21 @@ namespace cs::features
 	namespace
 	{
 		auto* L = cs::log::Get("cs.feature.upscaling.metalfx");
+
+		std::atomic<bool> g_acceptsReactiveMask{ false };
+
+		[[nodiscard]] bool FeatureSupported(IMTLD3D11ContextExt* a_extension, MTL_FEATURE a_feature) noexcept
+		{
+			winrt::com_ptr<IMTLD3D11ContextExt1> extension1;
+			if (!a_extension ||
+				FAILED(a_extension->QueryInterface(__uuidof(IMTLD3D11ContextExt1), extension1.put_void())) ||
+				!extension1) {
+				return false;
+			}
+			BOOL supported = FALSE;
+			return SUCCEEDED(extension1->CheckFeatureSupport(a_feature, &supported, sizeof(supported))) &&
+			       supported != FALSE;
+		}
 
 		// Render scale per quality mode: 0 Native AA, 1 Quality, 2 Balanced, 3 Performance,
 		// 4 Ultra Performance. DXMT builds its scalers for content scales of 1x to 3x.
@@ -76,7 +92,13 @@ namespace cs::features
 
 	bool MetalFXSuperResolution::IsAvailable(ID3D11Device* a_device) noexcept
 	{
-		return static_cast<bool>(QueryExtension(a_device));
+		const auto extension = QueryExtension(a_device);
+		return extension && FeatureSupported(extension.get(), MTL_FEATURE_METALFX_TEMPORAL_SCALER);
+	}
+
+	bool MetalFXSuperResolution::AcceptsReactiveMask() noexcept
+	{
+		return g_acceptsReactiveMask.load(std::memory_order_acquire);
 	}
 
 	MetalFXSuperResolution::Tuning MetalFXSuperResolution::ReadTuning()
@@ -105,19 +127,34 @@ namespace cs::features
 				render::temporal::FailureDomain::kSuperResolution);
 		}
 		_extension = QueryExtension(*device11);
+		_extension2 = nullptr;
+		g_acceptsReactiveMask.store(false, std::memory_order_release);
 		if (!_extension) {
 			return render::temporal::ProviderResult::Fail(
 				"MetalFX is unavailable: the D3D11 runtime is not DXMT (no IMTLD3D11ContextExt).",
 				render::temporal::FailureDomain::kSuperResolution);
 		}
+		// As DXMT's own NGX layer does: the Metal device must have a temporal scaler.
+		if (!FeatureSupported(_extension.get(), MTL_FEATURE_METALFX_TEMPORAL_SCALER)) {
+			_extension = nullptr;
+			return render::temporal::ProviderResult::Fail(
+				"MetalFX is unavailable: DXMT reports no MetalFX temporal scaler on this GPU.",
+				render::temporal::FailureDomain::kSuperResolution);
+		}
+		if (FeatureSupported(_extension.get(), MTL_FEATURE_METALFX_TEMPORAL_REACTIVE_MASK)) {
+			_extension->QueryInterface(__uuidof(IMTLD3D11ContextExt2), _extension2.put_void());
+		}
+		g_acceptsReactiveMask.store(static_cast<bool>(_extension2), std::memory_order_release);
 		_tuning = ReadTuning();
 		_recorded = 0;
 		_loggedFirst = false;
 		L->info(
 			"MetalFX temporal super resolution ready through DXMT (motion scale x{} y{}, jitter sign {}, depth {}, "
-			"auto exposure {})",
+			"auto exposure {}, reactive mask {})",
 			_tuning.motionScaleX, _tuning.motionScaleY, _tuning.jitterSign,
-			_tuning.depthReversed ? "reversed" : "forward", _tuning.autoExposure);
+			_tuning.depthReversed ? "reversed" : "forward",
+			_tuning.autoExposure ? (*_tuning.autoExposure ? "forced on" : "forced off") : "from the renderer",
+			_extension2 ? "yes" : "not offered by this DXMT");
 		return render::temporal::ProviderResult::Ok();
 	}
 
@@ -157,10 +194,22 @@ namespace cs::features
 			};
 		}
 
+		ID3D11Resource* const reactive = _extension2 ? ResourceOf(a_request.reactiveMask) : nullptr;
+		// The renderer states how its color is exposed: automatic means MetalFX measures each frame;
+		// explicit means a known exposure, which DXMT can only take as a texture, so it is folded
+		// into pre-exposure (MetalFX divides the input by it) and auto exposure stays off.
+		const auto& color = a_request.color;
+		const bool autoExposure = _tuning.autoExposure.value_or(
+			color.exposure != render::temporal::ExposureMode::kExplicit);
+		float preExposure = color.preExposure > 0.0f ? color.preExposure : 1.0f;
+		if (!autoExposure && color.exposure == render::temporal::ExposureMode::kExplicit &&
+			color.exposureValue > 0.0f) {
+			preExposure /= color.exposureValue;
+		}
 		const MTL_TEMPORAL_UPSCALE_D3D11_DESC desc{
 			.InputContentWidth = a_request.renderWidth,
 			.InputContentHeight = a_request.renderHeight,
-			.AutoExposure = _tuning.autoExposure ? TRUE : FALSE,
+			.AutoExposure = autoExposure ? TRUE : FALSE,
 			.InReset = a_request.resetHistory ? TRUE : FALSE,
 			.DepthReversed = _tuning.depthReversed ? TRUE : FALSE,
 			// The motion vectors cover the render region of a texture the size of the output.
@@ -172,19 +221,26 @@ namespace cs::features
 			// The engine's motion vectors are in UV units; MetalFX wants render pixels.
 			.MotionVectorScaleX = _tuning.motionScaleX * static_cast<float>(a_request.renderWidth),
 			.MotionVectorScaleY = _tuning.motionScaleY * static_cast<float>(a_request.renderHeight),
-			.PreExposure = 1.0f,
+			.PreExposure = preExposure,
 			.ExposureTexture = nullptr,
 			.JitterOffsetX = _tuning.jitterSign * a_request.jitterX,
 			.JitterOffsetY = _tuning.jitterSign * a_request.jitterY
 		};
-		_extension->TemporalUpscale(&desc);
+		if (reactive) {
+			const MTL_TEMPORAL_UPSCALE_D3D11_DESC1 desc1{ .Base = desc, .ReactiveMask = reactive };
+			_extension2->TemporalUpscale1(&desc1);
+		} else {
+			_extension->TemporalUpscale(&desc);
+		}
 		++_recorded;
 
 		if (!_loggedFirst) {
 			_loggedFirst = true;
-			L->info("MetalFX first frame: render {}x{} -> output {}x{}, jitter ({:.3f}, {:.3f}), motion scale ({}, {})",
+			L->info("MetalFX first frame: render {}x{} -> output {}x{}, jitter ({:.3f}, {:.3f}), motion scale ({}, {}), "
+					"reactive mask {}",
 				a_request.renderWidth, a_request.renderHeight, a_request.outputWidth, a_request.outputHeight,
-				desc.JitterOffsetX, desc.JitterOffsetY, desc.MotionVectorScaleX, desc.MotionVectorScaleY);
+				desc.JitterOffsetX, desc.JitterOffsetY, desc.MotionVectorScaleX, desc.MotionVectorScaleY,
+				reactive ? "on" : "off");
 		} else if (_recorded % 3600 == 0) {
 			L->info("MetalFX frames recorded: {}", _recorded);
 		}
@@ -198,7 +254,9 @@ namespace cs::features
 
 	render::temporal::ProviderResult MetalFXSuperResolution::DestroyAfterDrain() noexcept
 	{
+		_extension2 = nullptr;
 		_extension = nullptr;
+		g_acceptsReactiveMask.store(false, std::memory_order_release);
 		return render::temporal::ProviderResult::Ok();
 	}
 }
